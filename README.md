@@ -1,44 +1,41 @@
 # vps-route-trace
 
-English | [中文](README.zh-CN.md)
+[English](README.en.md) | 中文
 
-Tests the return route from a Linux VPS to mainland China and names the
-backbone each route takes: China Telecom CN2 GIA, CN2 GT or 163, China Unicom
-9929 or 4837, China Mobile CMIN2 or CMI. It traces to Telecom, Unicom, Mobile
-and CERNET (education network) endpoints in Beijing, Shanghai and Guangzhou,
-then prints a summary table. The output is in Chinese.
+测试 Linux VPS 到中国大陆的回程路由，并判断每条路由走的骨干网：电信 CN2 GIA、
+CN2 GT 或 163，联通 9929 或 4837，移动 CMIN2 或 CMI。测试目标是北京、上海、
+广州三地的电信、联通、移动和教育网节点。全部测完后输出一张汇总表。
 
-## Usage
+## 使用方法
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/nickjyj/vps-route-trace/main/route-trace.sh
-sudo bash route-trace.sh          # asks what to test
-sudo bash route-trace.sh all      # every target
-sudo bash route-trace.sh ct       # one carrier: ct, cu, cm or edu
-sudo bash route-trace.sh 1.2.3.4  # one address; its carrier is read from the trace
+sudo bash route-trace.sh          # 运行后选择要测试的目标
+sudo bash route-trace.sh all      # 测试全部目标
+sudo bash route-trace.sh ct       # 只测一个运营商：ct、cu、cm 或 edu
+sudo bash route-trace.sh 1.2.3.4  # 只测一个地址，运营商从路由结果中识别
 ```
 
-Needs root, `curl`, `jq` and `sha256sum`. On first run it installs
-[NextTrace](https://github.com/nxtrace/NTrace-core) from its GitHub release to
-`/usr/local/bin/nexttrace` after checking the SHA-256 checksum.
+需要 root 权限，以及 `curl`、`jq` 和 `sha256sum`。首次运行时会从 GitHub
+Releases 下载 [NextTrace](https://github.com/nxtrace/NTrace-core)，校验 SHA-256
+后安装到 `/usr/local/bin/nexttrace`。
 
-## How the route is named
+## 线路如何判断
 
-The route is the first known backbone on the path. Later hops, including the
-target's own network, do not change it. CN2 GIA and CN2 GT both use AS4809; the
-path is CN2 GT when it also enters 163 (`202.97.x`). A path with no known
-backbone shows as unrecognised; running it again often helps.
+线路按路径上第一个能识别的骨干网来定，之后的跳点（包括目标自己的网络）不影响结果。
+CN2 GIA 和 CN2 GT 都走 AS4809；如果路径还进入了 163（`202.97.x`），就判为 CN2 GT。
+路径上没有可识别骨干网时显示“未识别”，重新测一次通常就能识别。
 
-Treat the result as a guide. The real route and speed can differ.
+结果仅供参考，实际路由和速度可能不同。
 
-The targets are NextTrace's own endpoint hosts (`*.endpoint.nxtrace.org`), so
-they stay current when an IP changes.
+测试目标使用 NextTrace 官方的节点域名（`*.endpoint.nxtrace.org`），节点 IP
+变化时会自动跟上。
 
-## Credits
+## 致谢
 
-Inspired by [BestTrace.sh](https://besttrace.sh) by 搬瓦工中文网
-([bwg.net](https://bwg.net)).
+参考了搬瓦工中文网（[bwg.net](https://bwg.net)）的
+[BestTrace.sh](https://besttrace.sh)。
 
-## License
+## 许可证
 
 [MIT](LICENSE)
