@@ -213,7 +213,7 @@ fi
 LOG=$(mktemp) || exit 1
 trap 'rm -f "$LOG"' EXIT
 
-paint "$c_bold" "vps-route-trace：从这台服务器到中国大陆的回程路由"
+paint "$c_bold" "route-trace：从这台服务器到中国大陆的回程路由"
 if [ "$#" -eq 0 ]; then
     ask_scope
     parse_scope
