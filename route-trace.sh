@@ -102,24 +102,32 @@ pad_to() {
     printf '%s%*s' "$s" "$n" ''
 }
 
-# The route is the first known backbone on the path; later hops, the target's own network included, do not count.
+# Route|ASNs on the hop|IP block|block's owner ASN in BGP, checked in this order on each hop.
 # 163 is matched by 202.97.x only: Telecom's US nodes such as 218.30.x are also AS4134, and CN2 GIA passes them.
+# 59.43.x is not announced in BGP, so it has no owner. .github/workflows/check-ip-blocks.yml reads this list.
+ROUTE_RULES=(
+    "CMIN2|58807||"
+    "CN2|4809|59.43.|"
+    "163||202.97.|4134"
+    "9929|9929 10099|218.105.|9929"
+    "4837|4837 19174|219.158.|4837"
+    "CMI|58453|223.120.|58453"
+)
+
+# The route is the first known backbone on the path; later hops, the target's own network included, do not count.
 classify_route() {
-    local hops=$1 line code=NONE
+    local hops=$1 line rule code asns block owner asn found=NONE
     while IFS= read -r line; do
-        case $line in
-            *AS58807*) code=CMIN2 ;;
-            *" 59.43."*|*AS4809*) code=CN2 ;;
-            *" 202.97."*) code=163 ;;
-            *AS9929*|*AS10099*|*" 218.105."*) code=9929 ;;
-            *AS4837*|*AS19174*|*" 219.158."*) code=4837 ;;
-            *AS58453*|*" 223.120."*) code=CMI ;;
-            *) continue ;;
-        esac
-        break
+        for rule in "${ROUTE_RULES[@]}"; do
+            IFS='|' read -r code asns block owner <<<"$rule"
+            if [ -n "$block" ] && [[ $line == *" $block"* ]]; then found=$code; break 2; fi
+            for asn in $asns; do
+                if [[ $line == *AS$asn* ]]; then found=$code; break 3; fi
+            done
+        done
     done <<<"$hops"
-    if [ "$code" = CN2 ] && grep -q ' 202\.97\.' <<<"$hops"; then code=CN2GT; fi
-    echo "$code"
+    if [ "$found" = CN2 ] && grep -q ' 202\.97\.' <<<"$hops"; then found=CN2GT; fi
+    echo "$found"
 }
 
 # The carrier is the network of the last hop that shows an ASN; backbones passed on the way do not count.
