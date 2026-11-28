@@ -1,5 +1,5 @@
 #!/bin/bash
-# vps-route-trace: return-route test from a VPS to mainland China, using NextTrace.
+# route-trace: return-route test from a VPS to mainland China, using NextTrace.
 # Inspired by BestTrace.sh (https://besttrace.sh).
 
 if [ -t 1 ]; then
