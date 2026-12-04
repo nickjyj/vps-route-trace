@@ -106,7 +106,7 @@ pad_to() {
 # Route|ASNs on the hop|IP blocks|the blocks' origin ASNs in BGP, checked in this order on each hop.
 # 163 is matched by its block only: Telecom's US nodes such as 218.30.x are also AS4134, and CN2 GIA passes them.
 # 202.97.128.0/17 is Unicom's, and 223.120.128.0/17 is CMIN2's. 59.43.0.0/16 is not announced in BGP, so it has no origin.
-# .github/workflows/check-ip-blocks.yml reads this list.
+# .github/scripts/check_ip_blocks.py checks and rewrites this list every month: keep one rule per line in this format.
 ROUTE_RULES=(
     "CMIN2|58807||"
     "CN2|4809|59.43.0.0/16|"
