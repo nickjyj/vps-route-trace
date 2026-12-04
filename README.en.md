@@ -26,8 +26,10 @@ Needs root, `curl`, `jq` and `sha256sum`. On first run it installs
 
 The route is the first known backbone on the path. Later hops, including the
 target's own network, do not change it. CN2 GIA and CN2 GT both use AS4809; the
-path is CN2 GT when it also enters 163 (`202.97.x`). A path with no known
-backbone shows as unrecognised; running it again often helps.
+path is CN2 GT when it also enters 163 (`202.97.0.0/17`). A path through
+China Unicom Global (AS10099, AS19174) is named by the backbone it enters next:
+9929 or 4837. A path with no known backbone shows as unrecognised; running it
+again often helps.
 
 Treat the result as a guide. The real route and speed can differ.
 

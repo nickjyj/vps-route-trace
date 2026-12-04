@@ -15,7 +15,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check each block's ASN in RIPEstat
+      - name: Check each block's origin ASNs in RIPEstat
+        # bash with pipefail: a failed RIPEstat call must fail the job, not read as "not announced".
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -23,19 +25,28 @@ jobs:
           eval "$(sed -n '/^ROUTE_RULES=(/,/^)/p' route-trace.sh)"
           [ "${#ROUTE_RULES[@]}" -gt 0 ] || { echo "ROUTE_RULES not found in route-trace.sh"; exit 1; }
 
-          blocks=()
-          for rule in "${ROUTE_RULES[@]}"; do
-            IFS='|' read -r code asns block owner <<<"$rule"
-            [ -n "$owner" ] && blocks+=("${block}1.1 $owner")
-          done
+          ripe() { curl -fsS --retry 3 --max-time 60 "https://stat.ripe.net/data/$1/data.json?resource=$2"; }
 
           problems=()
-          for b in "${blocks[@]}"; do
-            read -r ip want <<<"$b"
-            got=$(curl -fsS --retry 3 --max-time 30 "https://stat.ripe.net/data/network-info/data.json?resource=$ip" \
-              | jq -r '.data.asns | join(",")')
-            echo "$ip: ${got:-no ASN} (expected $want)"
-            [ "$got" = "$want" ] || problems+=("- \`$ip\`: expected AS$want, RIPEstat shows ${got:-no ASN}")
+          for rule in "${ROUTE_RULES[@]}"; do
+            IFS='|' read -r code asns blocks owners <<<"$rule"
+            for block in $blocks; do
+              # Origins of the block itself and of every smaller prefix inside it.
+              exact=$(ripe prefix-overview "$block" | jq -r 'select(.data.announced and (.data.is_less_specific | not)) | .data.asns[].asn')
+              inner=$(ripe related-prefixes "$block" | jq -r '.data.prefixes[] | select(.relationship == "Overlap - More Specific") | .origin_asn')
+              got=$(printf '%s\n' $exact $inner | sed '/^$/d' | sort -un | paste -sd' ')
+              echo "$code $block: ${got:-not announced} (expected ${owners:-not announced})"
+
+              if [ -z "$owners" ]; then
+                [ -z "$got" ] || problems+=("- \`$block\` ($code): expected not announced in BGP, now announced by AS${got// /, AS}")
+              elif [ -z "$got" ]; then
+                problems+=("- \`$block\` ($code): expected AS${owners// /, AS}, now not announced in BGP")
+              else
+                extra=''
+                for a in $got; do [[ " $owners " == *" $a "* ]] || extra+=" AS$a"; done
+                [ -z "$extra" ] || problems+=("- \`$block\` ($code): expected AS${owners// /, AS}, also announced by$extra")
+              fi
+            done
           done
 
           [ "${#problems[@]}" -eq 0 ] && exit 0
@@ -46,7 +57,7 @@ jobs:
             echo "Issue #$open is already open."
           else
             body=$(printf '%s\n' \
-              "The monthly check found IP blocks in \`ROUTE_RULES\` (route-trace.sh) that RIPEstat no longer maps to the expected ASN:" \
+              "The monthly check found IP blocks in \`ROUTE_RULES\` (route-trace.sh) whose origin ASNs in RIPEstat no longer match:" \
               "" "${problems[@]}" "" \
               "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
             gh issue create --title "$title" --body "$body"

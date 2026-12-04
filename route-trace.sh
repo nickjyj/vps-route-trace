@@ -48,10 +48,11 @@ TARGETS=(
 
 declare -A ROUTE_COLOR ROUTE_LABEL ROUTE_NOTE
 route() { ROUTE_COLOR[$1]=$2; ROUTE_LABEL[$1]=$3; ROUTE_NOTE[$1]=$4; }
-route CN2   "$c_green"  "电信 CN2 GIA" "走 AS4809，没有经过 163 的 202.97.x"
-route CN2GT "$c_yellow" "电信 CN2 GT"  "出境段走 AS4809，入境后转到 163 (202.97.x)"
-route 163   "$c_red"    "电信 163"     "电信普通骨干 AS4134 (202.97.x)"
-route 9929  "$c_green"  "联通 9929"    "联通精品网 AS9929 / AS10099"
+route CN2   "$c_green"  "电信 CN2 GIA" "走 AS4809，没有经过 163 (202.97.0.0/17)"
+route CN2GT "$c_yellow" "电信 CN2 GT"  "出境段走 AS4809，入境后转到 163 (202.97.0.0/17)"
+route 163   "$c_red"    "电信 163"     "电信普通骨干 AS4134 (202.97.0.0/17)"
+route CUG   ""          "联通 CUG"     "走联通国际 AS10099 / AS19174，入境后的骨干没有识别出来"
+route 9929  "$c_green"  "联通 9929"    "联通精品网 AS9929"
 route 4837  "$c_cyan"   "联通 4837"    "联通普通骨干 AS4837"
 route CMIN2 "$c_green"  "移动 CMIN2"   "移动精品网 AS58807"
 route CMI   "$c_cyan"   "移动 CMI"     "移动国际 AS58453"
@@ -93,52 +94,104 @@ install_nexttrace() {
     rm -f "$tmp"
 }
 
-# Pads to a terminal width; CJK characters take two columns.
+# Pads to a terminal width. Counts bytes in the C locale, which always exists: a CJK character is 3 bytes and 2 columns.
 pad_to() {
-    local LC_ALL=C.UTF-8
+    local LC_ALL=C
     local s=$1 wide=${1//[ -~]/} n
-    n=$(( $2 - ${#s} - ${#wide} ))
+    n=$(( $2 - (${#s} - ${#wide}) - ${#wide} * 2 / 3 ))
     [ "$n" -gt 0 ] || n=1
     printf '%s%*s' "$s" "$n" ''
 }
 
-# Route|ASNs on the hop|IP block|block's owner ASN in BGP, checked in this order on each hop.
-# 163 is matched by 202.97.x only: Telecom's US nodes such as 218.30.x are also AS4134, and CN2 GIA passes them.
-# 59.43.x is not announced in BGP, so it has no owner. .github/workflows/check-ip-blocks.yml reads this list.
+# Route|ASNs on the hop|IP blocks|the blocks' origin ASNs in BGP, checked in this order on each hop.
+# 163 is matched by its block only: Telecom's US nodes such as 218.30.x are also AS4134, and CN2 GIA passes them.
+# 202.97.128.0/17 is Unicom's, and 223.120.128.0/17 is CMIN2's. 59.43.0.0/16 is not announced in BGP, so it has no origin.
+# .github/workflows/check-ip-blocks.yml reads this list.
 ROUTE_RULES=(
     "CMIN2|58807||"
-    "CN2|4809|59.43.|"
-    "163||202.97.|4134"
-    "9929|9929 10099|218.105.|9929"
-    "4837|4837 19174|219.158.|4837"
-    "CMI|58453|223.120.|58453"
+    "CN2|4809|59.43.0.0/16|"
+    "163||202.97.0.0/17|4134"
+    "CUG|10099 19174||"
+    "9929|9929|218.105.0.0/16|9929"
+    "4837|4837|219.158.0.0/16|4837 4808"
+    "CMI|58453|223.120.0.0/17|58453"
 )
 
+ip_num() {
+    local IFS=. a b c d
+    read -r a b c d <<<"$1"
+    REPLY=$(( (10#$a << 24) | (10#$b << 16) | (10#$c << 8) | 10#$d ))
+}
+
+in_block() {
+    local ip net bits=${2#*/}
+    ip_num "$1"; ip=$REPLY
+    ip_num "${2%/*}"; net=$REPLY
+    (( ((ip ^ net) >> (32 - bits)) == 0 ))
+}
+
+# True if the hop line shows one of the route's ASNs or an IP in one of its blocks.
+hop_on() {
+    local code=$1 line=$2 rule c asns blocks owners asn block re=' ([0-9]+(\.[0-9]+){3})( |$)'
+    for rule in "${ROUTE_RULES[@]}"; do
+        IFS='|' read -r c asns blocks owners <<<"$rule"
+        [ "$c" = "$code" ] && break
+    done
+    for asn in $asns; do
+        [[ $line =~ AS${asn}([^0-9]|$) ]] && return 0
+    done
+    [[ $line =~ $re ]] || return 1
+    for block in $blocks; do
+        in_block "${BASH_REMATCH[1]}" "$block" && return 0
+    done
+    return 1
+}
+
+any_on() {
+    local code=$1 line
+    shift
+    for line; do hop_on "$code" "$line" && return 0; done
+    return 1
+}
+
 # The route is the first known backbone on the path; later hops, the target's own network included, do not count.
+# Two need the hops after them: CN2 that enters 163 is CN2 GT, and Unicom's international network (CUG) leads into 9929 or 4837.
 classify_route() {
-    local hops=$1 line rule code asns block owner asn found=NONE
-    while IFS= read -r line; do
+    local hops i rule code rest
+    mapfile -t hops <<<"$1"
+    for i in "${!hops[@]}"; do
         for rule in "${ROUTE_RULES[@]}"; do
-            IFS='|' read -r code asns block owner <<<"$rule"
-            if [ -n "$block" ] && [[ $line == *" $block"* ]]; then found=$code; break 2; fi
-            for asn in $asns; do
-                if [[ $line == *AS$asn* ]]; then found=$code; break 3; fi
-            done
+            code=${rule%%|*}
+            hop_on "$code" "${hops[i]}" || continue
+            rest=("${hops[@]:i+1}")
+            case $code in
+                CN2) any_on 163 "${rest[@]}" && code=CN2GT ;;
+                CUG) if any_on 9929 "${rest[@]}"; then code=9929
+                     elif any_on 4837 "${rest[@]}"; then code=4837; fi ;;
+            esac
+            echo "$code"
+            return
         done
-    done <<<"$hops"
-    if [ "$found" = CN2 ] && grep -q ' 202\.97\.' <<<"$hops"; then found=CN2GT; fi
-    echo "$found"
+    done
+    echo NONE
 }
 
 # The carrier is the network of the last hop that shows an ASN; backbones passed on the way do not count.
 carrier_of() {
-    local last
-    last=$(grep -E 'AS[0-9]+' <<<"$1" | tail -n 1 | tr '[:upper:]' '[:lower:]')
-    case $last in
-        *cernet*|*教育网*|*as4538\ *) echo EDU ;;
+    local last asn=''
+    last=$(grep -E 'AS[0-9]+' <<<"$1" | tail -n 1)
+    [[ $last =~ AS([0-9]+) ]] && asn=${BASH_REMATCH[1]}
+    case $asn in
+        4538|23910) echo EDU; return ;;
+        4134|4809|4812|23764) echo CT; return ;;
+        4837|4808|9929|10099|17621|17816|19174) echo CU; return ;;
+        9808|24400|56040|56041|56042|56044|56046|56047|56048|58453|58807) echo CM; return ;;
+    esac
+    case ${last,,} in
+        *cernet*|*教育网*) echo EDU ;;
         *telecom*|*chinanet*|*电信*) echo CT ;;
         *unicom*|*china169*|*联通*) echo CU ;;
-        *"china mobile"*|*cmnet*|*移动*) echo CM ;;
+        *"china mobile"*|*chinamobile*|*cmnet*|*移动*) echo CM ;;
         *) echo OTHER ;;
     esac
 }
@@ -146,7 +199,7 @@ carrier_of() {
 RESULTS=()
 
 trace_one() {
-    local name=$1 carrier=$2 target=$3 ip clean code
+    local name=$1 carrier=$2 target=$3 ip hops code
     if [[ $target =~ ^[0-9.]+$ || $target == *:* ]]; then
         ip=$target
     else
@@ -159,9 +212,9 @@ trace_one() {
     fi
     paint "$c_bold" ">> ${name}  ${ip}"
     nexttrace "$ip" -q 1 -M | tee "$LOG"
-    clean=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG")
-    [ "$carrier" = auto ] && carrier=$(carrier_of "$clean")
-    code=$(classify_route "$(grep -E '^[0-9]+ ' <<<"$clean")")
+    hops=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -E '^[0-9]+ ')
+    [ "$carrier" = auto ] && carrier=$(carrier_of "$hops")
+    code=$(classify_route "$hops")
     printf '%s线路：%s%s  %s\n' "${ROUTE_COLOR[$code]}" "${ROUTE_LABEL[$code]}" "$c_off" "${ROUTE_NOTE[$code]}"
     RESULTS+=("$carrier|$name|$ip|$code")
     rule
@@ -203,7 +256,7 @@ parse_scope() {
         2|cu)     filter=CU ;;
         3|cm)     filter=CM ;;
         4|edu)    filter=EDU ;;
-        *) [[ $scope =~ ^[A-Za-z0-9.:-]+$ ]] || die "无法识别的选项或地址：$scope"
+        *) [[ $scope =~ ^[A-Za-z0-9.:][A-Za-z0-9.:-]*$ ]] || die "无法识别的选项或地址：$scope"
            custom=$scope ;;
     esac
 }
