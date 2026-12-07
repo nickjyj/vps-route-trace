@@ -2,6 +2,9 @@
 # route-trace: return-route test from a VPS to mainland China, using NextTrace.
 # Inspired by BestTrace.sh (https://besttrace.sh).
 
+# sudo on RHEL-family systems drops /usr/local/bin from PATH.
+PATH=$PATH:/usr/local/bin
+
 if [ -t 1 ]; then
     c_red=$'\e[31m' c_green=$'\e[32m' c_yellow=$'\e[33m' c_cyan=$'\e[36m' c_bold=$'\e[1m' c_off=$'\e[0m'
 else
@@ -59,7 +62,7 @@ route CMI   "$c_cyan"   "移动 CMI"     "移动国际 AS58453"
 route NONE  ""          "未识别"       "路径上没有可识别的骨干网，可以再测一次"
 
 install_nexttrace() {
-    local arch asset json url digest sum tmp
+    local arch asset json url digest sum bin=$WORK/nexttrace
     case "$(uname -m)" in
         x86_64|amd64)  arch=amd64 ;;
         aarch64|arm64) arch=arm64 ;;
@@ -80,18 +83,12 @@ install_nexttrace() {
     [[ "$url" == https://github.com/* ]] && [[ "$sum" =~ ^[0-9a-fA-F]{64}$ ]] \
         || { paint "$c_red" "拿不到 NextTrace 的下载地址或 SHA-256 校验值。" >&2; return 1; }
 
-    tmp=$(mktemp) || return 1
-    if ! curl -fsSL --max-time 120 -o "$tmp" "$url"; then
-        rm -f "$tmp"
-        return 1
-    fi
-    if [ "$(sha256sum "$tmp" | awk '{print $1}')" != "${sum,,}" ]; then
-        rm -f "$tmp"
+    curl -fsSL --max-time 120 -o "$bin" "$url" || return 1
+    if [ "$(sha256sum "$bin" | awk '{print $1}')" != "${sum,,}" ]; then
         paint "$c_red" "NextTrace 的 SHA-256 校验不一致，已停止安装。" >&2
         return 1
     fi
-    install -m 755 -o root -g root "$tmp" /usr/local/bin/nexttrace
-    rm -f "$tmp"
+    install -m 755 -o root -g root "$bin" /usr/local/bin/nexttrace
 }
 
 # Pads to a terminal width. Counts bytes in the C locale, which always exists: a CJK character is 3 bytes and 2 columns.
@@ -105,10 +102,10 @@ pad_to() {
 
 # Route|ASNs on the hop|IP blocks|the blocks' origin ASNs in BGP, checked in this order on each hop.
 # 163 is matched by its block only: Telecom's US nodes such as 218.30.x are also AS4134, and CN2 GIA passes them.
-# 202.97.128.0/17 is Unicom's, and 223.120.128.0/17 is CMIN2's. 59.43.0.0/16 is not announced in BGP, so it has no origin.
+# 202.97.128.0/17 is Unicom's. 59.43.0.0/16 is not announced in BGP, so it has no origin.
 # .github/scripts/check_ip_blocks.py checks and rewrites this list every month: keep one rule per line in this format.
 ROUTE_RULES=(
-    "CMIN2|58807||"
+    "CMIN2|58807|223.120.128.0/17|58807"
     "CN2|4809|59.43.0.0/16|"
     "163||202.97.0.0/17|4134"
     "CUG|10099 19174||"
@@ -211,8 +208,14 @@ trace_one() {
         fi
     fi
     paint "$c_bold" ">> ${name}  ${ip}"
-    nexttrace "$ip" -q 1 -M | tee "$LOG"
-    hops=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -E '^[0-9]+ ')
+    nexttrace "$ip" -q 3 -M | tee "$LOG"
+    if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+        paint "$c_red" "跳过 ${name}：NextTrace 运行出错"
+        rule
+        return
+    fi
+    # NextTrace prints a hop's other replying IPs on indented lines under it.
+    hops=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -E '^([0-9]+ | +[0-9]+(\.[0-9]+){3} )')
     [ "$carrier" = auto ] && carrier=$(carrier_of "$hops")
     code=$(classify_route "$hops")
     printf '%s线路：%s%s  %s\n' "${ROUTE_COLOR[$code]}" "${ROUTE_LABEL[$code]}" "$c_off" "${ROUTE_NOTE[$code]}"
@@ -267,12 +270,13 @@ case $scope in -h|--help|help) usage; exit 0 ;; esac
 parse_scope
 [ "$(id -u)" -eq 0 ] || die "需要 root 权限。请运行：sudo bash $0"
 
+WORK=$(mktemp -d) || exit 1
+trap 'rm -rf "$WORK"' EXIT
+LOG=$WORK/trace.log
+
 if ! command -v nexttrace >/dev/null; then
     install_nexttrace || die "NextTrace 安装失败。"
 fi
-
-LOG=$(mktemp) || exit 1
-trap 'rm -f "$LOG"' EXIT
 
 paint "$c_bold" "route-trace：从这台服务器到中国大陆的回程路由"
 if [ "$#" -eq 0 ]; then
