@@ -1,0 +1,55 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - route-trace.sh
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Publish route-trace.sh release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          bash -n route-trace.sh
+
+          while IFS= read -r existing; do
+            [ -n "$existing" ] || continue
+            if gh release view "$existing" >/dev/null 2>&1; then
+              echo "Commit $(git rev-parse --short HEAD) is already released as $existing."
+              exit 0
+            fi
+          done < <(git tag --points-at HEAD 'v*')
+
+          base="v$(date -u +%y.%m.%d)"
+          tag="$base"
+          n=1
+          while git rev-parse -q --verify "refs/tags/$tag" >/dev/null \
+              || gh release view "$tag" >/dev/null 2>&1; do
+            n=$((n + 1))
+            tag="${base}.${n}"
+          done
+
+          sha256sum route-trace.sh > checksums.txt
+          gh release create "$tag" route-trace.sh checksums.txt \
+            --target "${GITHUB_SHA}" \
+            --title "$tag" \
+            --generate-notes
